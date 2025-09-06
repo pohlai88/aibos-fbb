@@ -1,0 +1,429 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "AI-BOS BFF API",
+    "version": "1.0.0",
+    "description": "Backend for Frontend API providing secure access to ERP resources",
+    "contact": {
+      "name": "AI-BOS Architecture Team"
+    }
+  },
+  "servers": [
+    {
+      "url": "{protocol}://{host}:{port}",
+      "description": "BFF Server",
+      "variables": {
+        "protocol": {
+          "enum": [
+            "http",
+            "https"
+          ],
+          "default": "http"
+        },
+        "host": {
+          "default": "localhost"
+        },
+        "port": {
+          "default": "3000"
+        }
+      }
+    }
+  ],
+  "security": [
+    {
+      "ApiKeyAuth": []
+    }
+  ],
+  "components": {
+    "schemas": {
+      "HealthCheckResponse": {
+        "type": "object",
+        "properties": {
+          "rid": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "UP",
+                  "DOWN",
+                  "DEGRADED"
+                ]
+              },
+              "version": {
+                "type": "string"
+              },
+              "uptime": {
+                "type": "number"
+              },
+              "checks": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "UP",
+                        "DOWN"
+                      ]
+                    },
+                    "duration": {
+                      "type": "number"
+                    },
+                    "details": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "nullable": true
+                      }
+                    }
+                  },
+                  "required": [
+                    "name",
+                    "status",
+                    "duration"
+                  ]
+                }
+              }
+            },
+            "required": [
+              "status",
+              "version",
+              "uptime"
+            ]
+          }
+        },
+        "required": [
+          "rid",
+          "status",
+          "data"
+        ]
+      },
+      "ResourceListResponse": {
+        "type": "object",
+        "properties": {
+          "rid": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok"
+            ]
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "nullable": true
+                  }
+                }
+              },
+              "total": {
+                "type": "number"
+              },
+              "hasMore": {
+                "type": "boolean"
+              },
+              "nextOffset": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "items"
+            ]
+          },
+          "meta": {
+            "type": "object",
+            "properties": {
+              "cache": {
+                "type": "string",
+                "enum": [
+                  "HIT",
+                  "MISS"
+                ]
+              },
+              "performance": {
+                "type": "object",
+                "properties": {
+                  "duration": {
+                    "type": "number"
+                  },
+                  "upstream": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "duration"
+                ]
+              }
+            }
+          }
+        },
+        "required": [
+          "rid",
+          "status",
+          "data"
+        ]
+      }
+    },
+    "parameters": {}
+  },
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "Health check endpoint",
+        "tags": [
+          "Health"
+        ],
+        "responses": {
+          "200": {
+            "description": "Health check successful",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HealthCheckResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/erp/resource/{doctype}": {
+      "get": {
+        "summary": "Get resource list",
+        "tags": [
+          "Resources"
+        ],
+        "parameters": [
+          {
+            "name": "doctype",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "_def": {
+                "checks": [],
+                "typeName": "ZodString",
+                "coerce": false,
+                "openapi": {
+                  "metadata": {
+                    "example": "Customer"
+                  }
+                }
+              },
+              "~standard": {
+                "version": 1,
+                "vendor": "zod"
+              }
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "_def": {
+                "checks": [
+                  {
+                    "kind": "int"
+                  },
+                  {
+                    "kind": "min",
+                    "value": 1,
+                    "inclusive": true
+                  },
+                  {
+                    "kind": "max",
+                    "value": 100,
+                    "inclusive": true
+                  }
+                ],
+                "typeName": "ZodNumber",
+                "coerce": false,
+                "openapi": {
+                  "metadata": {
+                    "example": 20
+                  }
+                }
+              },
+              "~standard": {
+                "version": 1,
+                "vendor": "zod"
+              }
+            }
+          },
+          {
+            "name": "fields",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "_def": {
+                "checks": [],
+                "typeName": "ZodString",
+                "coerce": false,
+                "openapi": {
+                  "metadata": {
+                    "example": "[\"name\", \"customer_name\"]"
+                  }
+                }
+              },
+              "~standard": {
+                "version": 1,
+                "vendor": "zod"
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Resource list retrieved successfully",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResourceListResponse"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Resource access forbidden"
+          },
+          "429": {
+            "description": "Rate limit exceeded"
+          }
+        }
+      }
+    },
+    "/api/erp/method": {
+      "post": {
+        "summary": "Execute ERP method",
+        "tags": [
+          "Methods"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "_def": {
+                  "unknownKeys": "strip",
+                  "catchall": {
+                    "_def": {
+                      "typeName": "ZodNever"
+                    },
+                    "~standard": {
+                      "version": 1,
+                      "vendor": "zod"
+                    }
+                  },
+                  "typeName": "ZodObject",
+                  "openapi": {
+                    "_internal": {
+                      "refId": "MethodCall"
+                    }
+                  }
+                },
+                "~standard": {
+                  "version": 1,
+                  "vendor": "zod"
+                },
+                "_cached": null
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Method executed successfully"
+          },
+          "400": {
+            "description": "Invalid method call format"
+          },
+          "403": {
+            "description": "Method not allowed"
+          }
+        }
+      }
+    },
+    "/api/erp/upload": {
+      "post": {
+        "summary": "Upload file to ERP",
+        "tags": [
+          "Upload"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "_def": {
+                  "unknownKeys": "strip",
+                  "catchall": {
+                    "_def": {
+                      "typeName": "ZodNever"
+                    },
+                    "~standard": {
+                      "version": 1,
+                      "vendor": "zod"
+                    }
+                  },
+                  "typeName": "ZodObject"
+                },
+                "~standard": {
+                  "version": 1,
+                  "vendor": "zod"
+                },
+                "_cached": null
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "File uploaded successfully"
+          },
+          "400": {
+            "description": "Invalid upload request"
+          }
+        }
+      }
+    },
+    "/api/metrics": {
+      "get": {
+        "summary": "Prometheus metrics endpoint",
+        "tags": [
+          "Monitoring"
+        ],
+        "responses": {
+          "200": {
+            "description": "Prometheus metrics",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

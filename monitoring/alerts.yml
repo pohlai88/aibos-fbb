@@ -1,0 +1,156 @@
+groups:
+  - name: bff.rules
+    interval: 30s
+    rules:
+      # High error rate
+      - alert: BFFHighErrorRate
+        expr: rate(bff_http_requests_total{status=~"5.."}[5m]) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF high error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} for service {{ $labels.service }}"
+
+      # Critical error rate
+      - alert: BFFCriticalErrorRate
+        expr: rate(bff_http_requests_total{status=~"5.."}[5m]) > 0.2
+        for: 1m
+        labels:
+          severity: critical
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF critical error rate detected"
+          description: "Error rate is {{ $value | humanizePercentage }} for service {{ $labels.service }}"
+
+      # High latency
+      - alert: BFFHighLatency
+        expr: histogram_quantile(0.95, rate(bff_http_request_duration_seconds_bucket[5m])) > 1.0
+        for: 5m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF high latency detected"
+          description: "95th percentile latency is {{ $value }}s for service {{ $labels.service }}"
+
+      # Critical latency
+      - alert: BFFCriticalLatency
+        expr: histogram_quantile(0.95, rate(bff_http_request_duration_seconds_bucket[5m])) > 5.0
+        for: 2m
+        labels:
+          severity: critical
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF critical latency detected"
+          description: "95th percentile latency is {{ $value }}s for service {{ $labels.service }}"
+
+      # Circuit breaker open
+      - alert: BFFCircuitBreakerOpen
+        expr: bff_circuit_breaker_state > 1
+        for: 1m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+          downstream: "{{ $labels.downstream }}"
+        annotations:
+          summary: "BFF circuit breaker is open"
+          description: "Circuit breaker for {{ $labels.downstream }} is open in service {{ $labels.service }}"
+
+      # High rate limiting
+      - alert: BFFHighRateLimiting
+        expr: rate(bff_rate_limit_hits_total[5m]) > 0.1
+        for: 3m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF high rate limiting detected"
+          description: "Rate limiting hit rate is {{ $value | humanizePercentage }} for service {{ $labels.service }}"
+
+      # Memory usage
+      - alert: BFFHighMemoryUsage
+        expr: bff_memory_usage_bytes{type="rss"} / 1024 / 1024 > 512
+        for: 5m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF high memory usage"
+          description: "Memory usage is {{ $value }}MB for service {{ $labels.service }}"
+
+      # Event loop lag
+      - alert: BFFHighEventLoopLag
+        expr: histogram_quantile(0.95, rate(bff_event_loop_lag_seconds_bucket[5m])) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+        annotations:
+          summary: "BFF high event loop lag"
+          description: "95th percentile event loop lag is {{ $value }}s for service {{ $labels.service }}"
+
+      # Upstream errors
+      - alert: BFFUpstreamErrors
+        expr: rate(bff_upstream_errors_total[5m]) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+          service: "{{ $labels.service }}"
+          upstream: "{{ $labels.upstream }}"
+        annotations:
+          summary: "BFF upstream errors detected"
+          description: "Upstream error rate is {{ $value | humanizePercentage }} for {{ $labels.upstream }} in service {{ $labels.service }}"
+
+      # Security Alerts
+      - alert: BFFHighAuthenticationFailures
+        expr: rate(bff_authentication_failures_total[5m]) > 0.1
+        for: 2m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "High authentication failure rate"
+          description: "Authentication failures at {{ $value }} per second - possible attack"
+
+      - alert: BFFSuspiciousUploadActivity
+        expr: rate(bff_upload_validation_failures_total{reason="malicious_content"}[5m]) > 0.01
+        for: 1m
+        labels:
+          severity: critical
+          team: security
+        annotations:
+          summary: "Suspicious upload activity detected"
+          description: "Malicious content uploads detected at {{ $value }} per second"
+
+      - alert: BFFHighInputValidationFailures
+        expr: rate(bff_input_validation_failures_total[5m]) > 1
+        for: 3m
+        labels:
+          severity: warning
+          team: security
+        annotations:
+          summary: "High input validation failure rate"
+          description: "Input validation failing at {{ $value }} per second - check for attacks"
+
+      # Performance Alerts
+      - alert: BFFCachePerformanceDegraded
+        expr: (rate(bff_cache_hits_total[10m]) / (rate(bff_cache_hits_total[10m]) + rate(bff_cache_misses_total[10m]))) < 0.6
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "BFF cache hit rate is low"
+          description: "Cache hit rate is {{ $value | humanizePercentage }} (threshold: 60%)"
+
+      - alert: BFFRedisConnectionFailure
+        expr: bff_redis_connection_failures_total > 0
+        for: 1m
+        labels:
+          severity: critical
+          team: infrastructure
+        annotations:
+          summary: "BFF Redis connection failures"
+          description: "Redis connection failures detected - distributed features may be degraded"

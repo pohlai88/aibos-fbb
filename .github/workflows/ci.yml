@@ -1,0 +1,35 @@
+name: CI
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v3
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright
+        run: pnpm exec playwright install --with-deps
+      - name: Enable MSW for E2E
+        run: echo "NEXT_PUBLIC_ENABLE_MSW=1" >> $env:GITHUB_ENV
+      - name: Type check
+        run: pnpm run type-check
+      - name: Lint check
+        run: pnpm run lint
+      - name: Run tests
+        run: pnpm run ci:test
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: test-results
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 30

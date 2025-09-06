@@ -1,0 +1,147 @@
+version: '3.8'
+
+services:
+  # AI-BOS BFF Application
+  bff:
+    build:
+      context: .
+      dockerfile: packages/bff-standalone/Dockerfile
+      target: runtime
+    container_name: aibos-bff
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - HOST=0.0.0.0
+      # ERP Configuration (set these in .env file)
+      - ERP_BASE_URL=${ERP_BASE_URL}
+      - ERP_API_KEY=${ERP_API_KEY}
+      - ERP_API_SECRET=${ERP_API_SECRET}
+      # Redis Configuration
+      - REDIS_URL=redis://redis:6379/0
+      # Monitoring
+      - METRICS_ENABLED=true
+      - LOG_LEVEL=info
+      - LOG_FORMAT=json
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - bff-network
+    volumes:
+      - ./logs:/srv/logs
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.routers.bff.rule=Host(`bff.yourdomain.com`)"
+      - "traefik.http.routers.bff.tls=true"
+      - "traefik.http.routers.bff.tls.certresolver=letsencrypt"
+      - "traefik.http.services.bff.loadbalancer.server.port=3000"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:3000/api/health', (res) => process.exit(res.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  # Redis for distributed storage
+  redis:
+    image: redis:7-alpine
+    container_name: aibos-redis
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    environment:
+      - REDIS_MAXMEMORY=256mb
+      - REDIS_MAXMEMORY_POLICY=allkeys-lru
+    volumes:
+      - redis-data:/data
+      - ./redis.conf:/usr/local/etc/redis/redis.conf:ro
+    command: redis-server /usr/local/etc/redis/redis.conf
+    networks:
+      - bff-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  # Prometheus for metrics collection
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: aibos-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus-data:/prometheus
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/etc/prometheus/console_libraries'
+      - '--web.console.templates=/etc/prometheus/consoles'
+      - '--storage.tsdb.retention.time=15d'
+      - '--web.enable-lifecycle'
+      - '--web.enable-admin-api'
+    networks:
+      - bff-network
+    depends_on:
+      - bff
+
+  # Grafana for metrics visualization
+  grafana:
+    image: grafana/grafana:latest
+    container_name: aibos-grafana
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin123}
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_DOMAIN=grafana.yourdomain.com
+      - GF_SERVER_ROOT_URL=https://grafana.yourdomain.com
+    volumes:
+      - ./monitoring/grafana-dashboard.json:/var/lib/grafana/dashboards/bff-dashboard.json:ro
+      - grafana-data:/var/lib/grafana
+    networks:
+      - bff-network
+    depends_on:
+      - prometheus
+
+  # Nginx reverse proxy (optional)
+  nginx:
+    image: nginx:alpine
+    container_name: aibos-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+      - nginx-logs:/var/log/nginx
+    networks:
+      - bff-network
+    depends_on:
+      - bff
+
+networks:
+  bff-network:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.20.0.0/16
+
+volumes:
+  redis-data:
+    driver: local
+  prometheus-data:
+    driver: local
+  grafana-data:
+    driver: local
+  nginx-logs:
+    driver: local

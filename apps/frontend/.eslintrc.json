@@ -1,0 +1,17 @@
+{
+  "root": true,
+  "extends": ["next/core-web-vitals"],
+  "ignorePatterns": ["node_modules/", ".next/", "dist/", "build/", "coverage/"],
+  "overrides": [
+    {
+      "files": ["**/*.test.{ts,tsx}", "**/tests/**/*.{ts,tsx}"],
+      "globals": {
+        "vi": "readonly",
+        "describe": "readonly",
+        "it": "readonly",
+        "test": "readonly",
+        "expect": "readonly"
+      }
+    }
+  ]
+}
