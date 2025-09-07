@@ -9,6 +9,14 @@ import {
     AdapterHealthResponseSchema,
     AdapterFetchResponseSchema
 } from './aggregation.schemas.js';
+import {
+    CustomerSchema,
+    CreateCustomerRequestSchema,
+    CustomerListQuerySchema,
+    CustomerSuccessResponseSchema,
+    CustomerErrorResponseSchema,
+    CustomerListResponseSchema
+} from './customerSchemas.js';
 
 // Extend Zod with OpenAPI
 extendZodWithOpenApi(z);
@@ -488,6 +496,161 @@ export function createOpenAPISpec(): any {
         }
     });
 
+    // Customer endpoints
+    registry.registerPath({
+        method: 'get',
+        path: '/api/customers',
+        summary: 'List customers',
+        description: 'Retrieve a paginated list of customers with optional filtering',
+        tags: ['Customers'],
+        request: {
+            query: CustomerListQuerySchema
+        },
+        responses: {
+            200: {
+                description: 'Customer list retrieved successfully',
+                content: {
+                    'application/json': {
+                        schema: CustomerListResponseSchema
+                    }
+                }
+            },
+            400: {
+                description: 'Bad Request - Invalid query parameters',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            403: {
+                description: 'Forbidden - Insufficient permissions',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            500: {
+                description: 'Internal Server Error',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            }
+        }
+    });
+
+    registry.registerPath({
+        method: 'get',
+        path: '/api/customers/{id}',
+        summary: 'Get customer by ID',
+        description: 'Retrieve a single customer by their unique identifier',
+        tags: ['Customers'],
+        request: {
+            params: z.object({
+                id: z.string().openapi({
+                    description: 'Customer ID',
+                    example: 'CUST-001'
+                })
+            })
+        },
+        responses: {
+            200: {
+                description: 'Customer retrieved successfully',
+                content: {
+                    'application/json': {
+                        schema: CustomerSuccessResponseSchema
+                    }
+                }
+            },
+            404: {
+                description: 'Customer not found',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            403: {
+                description: 'Forbidden - Insufficient permissions',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            500: {
+                description: 'Internal Server Error',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            }
+        }
+    });
+
+    registry.registerPath({
+        method: 'post',
+        path: '/api/customers',
+        summary: 'Create new customer',
+        description: 'Create a new customer with the provided information',
+        tags: ['Customers'],
+        request: {
+            body: {
+                content: {
+                    'application/json': {
+                        schema: CreateCustomerRequestSchema
+                    }
+                }
+            }
+        },
+        responses: {
+            201: {
+                description: 'Customer created successfully',
+                content: {
+                    'application/json': {
+                        schema: CustomerSuccessResponseSchema
+                    }
+                }
+            },
+            400: {
+                description: 'Bad Request - Invalid customer data',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            409: {
+                description: 'Conflict - Customer already exists',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            403: {
+                description: 'Forbidden - Insufficient permissions',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            },
+            500: {
+                description: 'Internal Server Error',
+                content: {
+                    'application/json': {
+                        schema: CustomerErrorResponseSchema
+                    }
+                }
+            }
+        }
+    });
+
     const generator = new OpenApiGeneratorV3(registry.definitions);
     const doc = generator.generateDocument({
         openapi: '3.1.0',
@@ -507,7 +670,8 @@ export function createOpenAPISpec(): any {
             { name: 'Monitoring', description: 'Metrics and observability' },
             { name: 'Data Aggregation', description: 'Multi-source data aggregation and transformation' },
             { name: 'Internal', description: 'Internal admin endpoints' },
-            { name: 'Service Adapters', description: 'Service adapter management and health monitoring' }
+            { name: 'Service Adapters', description: 'Service adapter management and health monitoring' },
+            { name: 'Customers', description: 'Customer management operations with Result pattern and presenter layer' }
         ]
     });
 

@@ -1,11 +1,13 @@
 // Main exports for bff-core package
 export * from './contracts/envelope';
+export * from './contracts/requestContext';
 export * from './security/allowlists';
 export * from './storage'; // Single source of truth for storage
 export * from './integrations/erpClient';
 export * from './utils/requestId';
 export * from './utils/http';
 export * from './utils/etag';
+export * from './utils/result';
 
 // Export observability modules
 export * from './observability/logger';
@@ -29,6 +31,7 @@ export type { HealthRequestContext } from './handlers/healthHandler';
 export type { MethodRequestContext } from './handlers/methodHandler';
 export type { UploadRequestContext } from './handlers/uploadHandler';
 export { AuditQueryHandler } from './handlers/auditQueryHandler';
+export { CustomerHandler } from './handlers/customerHandler';
 
 // Export OpenAPI functionality
 export { createOpenAPIHandler } from './openapi/handler';
@@ -60,6 +63,11 @@ export { createRedisIdempotencyStore } from './idempotency/redisIdempotencyStore
 // Export database service
 export { DatabaseService } from './services/database.service';
 export { AuditService } from './services/audit.service';
+export { CustomerService } from './services/customer.service';
+
+// Export presenters
+export * from './presenters/index';
+export * from './presenters/customerPresenter';
 
 // Export service adapter system
 export * from './adapters';

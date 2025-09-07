@@ -14,7 +14,12 @@ import {
     makeLimiter,
     createOpenAPIHandler,
     createKVStore,
-    extractRequestId
+    extractRequestId,
+    buildContext,
+    toLegacyResourceContext,
+    toLegacyMethodContext,
+    toLegacyUploadContext,
+    toLegacyHealthContext
 } from '@aibos/bff-core';
 import { getProductionMetrics } from '@aibos/bff-core';
 import { register } from 'prom-client';
@@ -109,8 +114,12 @@ export class BFFStandaloneServer {
 
             console.log(`[${rid}] ${c.req.method} ${c.req.path} - Started`);
 
-            // Store context for route handlers
+            // Build standardized context
+            const standardContext = buildContext(c.req.raw);
+
+            // Store context for route handlers (legacy format for now)
             (c as any).requestContext = { rid, userId, tenantId, startTime };
+            (c as any).standardContext = standardContext;
 
             await next();
 

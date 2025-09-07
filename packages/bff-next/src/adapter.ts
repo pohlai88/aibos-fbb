@@ -10,6 +10,11 @@ import {
     createJSONResponse,
     ERPClient,
     createOpenAPIHandler,
+    buildContext,
+    toLegacyResourceContext,
+    toLegacyMethodContext,
+    toLegacyUploadContext,
+    toLegacyHealthContext,
     type ResourceRequestContext,
     type HealthRequestContext,
     type MethodRequestContext,
@@ -70,21 +75,9 @@ export class NextBFFAdapter {
                     throw new Error('Resource handler not initialized');
                 }
 
-                const resourceContext: ResourceRequestContext = {
-                    requestId: rid,
-                };
-
-                const userId = request.headers.get('x-user-id');
-                if (userId) resourceContext.userId = userId;
-
-                const tenantId = request.headers.get('x-tenant-id');
-                if (tenantId) resourceContext.tenantId = tenantId;
-
-                const userAgent = request.headers.get('user-agent');
-                if (userAgent) resourceContext.userAgent = userAgent;
-
-                const clientIp = request.headers.get('x-forwarded-for');
-                if (clientIp) resourceContext.clientIp = clientIp;
+                // Build standardized context
+                const standardContext = buildContext(request, { route: 'GET /api/erp/resource' });
+                const resourceContext = toLegacyResourceContext(standardContext);
 
                 const response = await this.resourceHandler.handle(request, resourceContext);
 
