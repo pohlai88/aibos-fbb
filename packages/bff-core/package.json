@@ -19,6 +19,7 @@
         "@aibos/bff-types": "workspace:*",
         "@asteasolutions/zod-to-openapi": "^7.0.0",
         "file-type": "^18.7.0",
+        "pg": "^8.16.3",
         "pino": "^8.16.2",
         "prom-client": "^15.1.0",
         "redis": "^4.6.10",
@@ -26,6 +27,7 @@
     },
     "devDependencies": {
         "@types/node": "^20.10.0",
+        "@types/pg": "^8.15.5",
         "@vitest/coverage-v8": "^1.0.4",
         "msw": "2.4.3",
         "node-fetch": "^3.3.2",

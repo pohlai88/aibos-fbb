@@ -9,7 +9,6 @@ export * from './utils/etag';
 
 // Export observability modules
 export * from './observability/logger';
-export * from './observability/metrics';
 export * from './health/registry';
 
 // Export resilience modules (avoiding duplicates)
@@ -29,14 +28,15 @@ export type { ResourceRequestContext } from './handlers/resourceHandler';
 export type { HealthRequestContext } from './handlers/healthHandler';
 export type { MethodRequestContext } from './handlers/methodHandler';
 export type { UploadRequestContext } from './handlers/uploadHandler';
+export { AuditQueryHandler } from './handlers/auditQueryHandler';
 
 // Export OpenAPI functionality
 export { createOpenAPIHandler } from './openapi/handler';
 export { createOpenAPISpec } from './openapi/spec';
 
-// Export advanced observability
-export * from './observability/advancedMetrics';
-// Prometheus/OpenMetrics canonical registry and metrics
+// Export production metrics (single source of truth)
+export { getProductionMetrics, createProductionMetrics } from './observability/productionMetrics';
+// Export basic metrics utilities
 export { registry, startProbes, stopProbes, httpRequests, httpDuration, outboundDuration, eventLoopLag, gcPause, rateLimitDrops, uploadValidationFailures } from './lib/metrics.js';
 
 // Export caching functionality
@@ -49,10 +49,25 @@ export * from './multitenancy/tenantManager';
 export * from './performance/monitor';
 export { withPerfAlerts, performanceMonitor } from './performance/hook';
 
-// Export HTTP metrics integration
+// Export HTTP metrics integration  
 export * from './observability/httpMetrics';
 // Export contract helper
 export { withContract } from './contracts/withContract.js';
 // Idempotency
 export { withIdempotencyKey, createInMemoryIdempotencyStore } from './idempotency/withIdempotencyKey.js';
 export { createRedisIdempotencyStore } from './idempotency/redisIdempotencyStore.js';
+
+// Export database service
+export { DatabaseService } from './services/database.service';
+export { AuditService } from './services/audit.service';
+
+// Export service adapter system
+export * from './adapters';
+export { withRealtime } from './adapters/withRealtime.js';
+
+// Export data aggregation system
+export * from './aggregation';
+
+// Realtime / WebSocket
+export * from './realtime/index.js';
+export * from './realtime/distributor.js';

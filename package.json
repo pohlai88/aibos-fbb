@@ -57,6 +57,8 @@
         "chaos:circuit-breaker": "node tools/chaos/circuit-breaker-drill.mjs",
         "chaos:rate-limit": "node tools/chaos/rate-limit-drill.mjs",
         "chaos:all": "run-s chaos:circuit-breaker chaos:rate-limit",
+        "db:migrate": "tsx packages/bff-core/src/migrations/cli.ts",
+        "db:migrate:dry": "tsx packages/bff-core/src/migrations/cli.ts --dry-run",
         "evidence:remediate": "node tools/evidence/run-all-remediation.mjs",
         "remediate:imports": "node tools/remediate/fix-resilience-imports.mjs",
         "audit:phase2": "node tools/audit/verify-phase2.mjs",

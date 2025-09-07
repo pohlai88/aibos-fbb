@@ -1,4 +1,4 @@
-import type { BFFConfig, KVStore, MethodCall } from '@aibos/bff-types';
+import type { BFFConfig, KVStore } from '@aibos/bff-types';
 import { MethodCallSchema } from '@aibos/bff-types';
 import {
     createSuccessEnvelope,
@@ -17,6 +17,8 @@ import { isSafeUpstream } from '../security/urlGuard.js';
 import { getERPBaseUrl } from '../utils/runtimeConfig.js';
 import { applySecurityHeaders } from '../security/headers.js';
 import { now } from '../utils/monotonicTime.js';
+import { AuditService } from '../services/audit.service.js';
+import { getProductionMetrics } from '../observability/productionMetrics.js';
 
 export interface MethodRequestContext {
     requestId: string;
@@ -53,7 +55,7 @@ export class MethodHandler {
                     const result = await limiter.check(req);
                     return {
                         allowed: result.ok,
-                        remaining: 50, // Default for method calls
+                        remaining: (result as any).remaining as number | undefined,
                         retryAfter: result.retryAfterMs ? Math.ceil(result.retryAfterMs / 1000) : undefined
                     };
                 }
@@ -85,9 +87,10 @@ export class MethodHandler {
 
     async handle(request: Request, context: MethodRequestContext): Promise<Response> {
         const { requestId, userId, clientIp } = context;
-        const startTime = performance.now();
+        const startTime = now();
         let status = 200;
         let methodName = 'unknown';
+        const httpMethod = 'POST';
 
         try {
             // Parse request body with JSON safety
@@ -132,6 +135,16 @@ export class MethodHandler {
             const { name, payload } = parseResult.data;
             methodName = name;
 
+            // Upstream safety guard
+            try {
+                const baseUrl = getERPBaseUrl?.();
+                if (baseUrl && !isSafeUpstream(baseUrl)) {
+                    throw new Error('Unsafe upstream base URL');
+                }
+            } catch (e) {
+                logError('Upstream base URL failed safety check', { requestId, err: (e as Error)?.message });
+            }
+
             const labels = {
                 route: 'POST /erp/method',
                 method: name,
@@ -153,6 +166,20 @@ export class MethodHandler {
                     requestId,
                     method: name
                 });
+                // Security event: forbidden method
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'forbidden',
+                        severity: 'medium',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { method: name },
+                        success: false
+                    });
+                } catch { }
                 const envelope = createErrorEnvelope(
                     requestId,
                     'FORBIDDEN',
@@ -191,14 +218,18 @@ export class MethodHandler {
                         });
                     }
 
-                    // Return stored response
+                    // Return stored response (with security headers applied)
                     logInfo('Idempotent request - returning cached response', {
                         requestId,
                         method: name,
                         idempotencyKey
                     });
-                    return createJSONResponse(stored.body, stored.status, {
+                    const cached = createJSONResponse(stored.body, stored.status, {
                         'X-Idempotency': 'HIT'
+                    });
+                    return new Response(cached.body, {
+                        status: cached.status,
+                        headers: applySecurityHeaders(cached.headers)
                     });
                 }
             }
@@ -213,6 +244,20 @@ export class MethodHandler {
                     method: name,
                     remaining: rateLimitResult.remaining
                 });
+                // Security event: rate limited
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'rate_limited',
+                        severity: 'low',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { route: labels.route, method: name, retryAfter: rateLimitResult.retryAfter },
+                        success: false
+                    });
+                } catch { }
 
                 const envelope = createErrorEnvelope(
                     requestId,
@@ -222,10 +267,13 @@ export class MethodHandler {
                     rateLimitResult.retryAfter
                 );
 
-                const response = createJSONResponse(envelope, 429, {
-                    'Retry-After': rateLimitResult.retryAfter?.toString() || '60',
-                    'X-RateLimit-Remaining': rateLimitResult.remaining.toString()
-                });
+                const rlHeaders: Record<string, string> = {
+                    'Retry-After': (rateLimitResult.retryAfter ?? 60).toString()
+                };
+                if (typeof rateLimitResult.remaining === 'number') {
+                    rlHeaders['X-RateLimit-Remaining'] = rateLimitResult.remaining.toString();
+                }
+                const response = createJSONResponse(envelope, 429, rlHeaders);
                 return new Response(response.body, {
                     status: response.status,
                     headers: applySecurityHeaders(response.headers)
@@ -233,14 +281,15 @@ export class MethodHandler {
             }
 
             // Execute with circuit breaker
+            const upstreamStart = now();
             const erpResponse = await this.circuitBreaker.execute(async () => {
                 return await this.erpClient.callMethod({
                     method: name,
                     args: payload
                 });
             });
-
-            const duration = performance.now() - startTime;
+            const upstreamMs = now() - upstreamStart;
+            const duration = now() - startTime;
 
             logInfo('Method call completed successfully', {
                 requestId,
@@ -251,7 +300,7 @@ export class MethodHandler {
             metrics.bffMetrics.requestsTotal.inc({ ...labels, status: status.toString() });
 
             const envelope = createSuccessEnvelope(requestId, erpResponse, {
-                performance: { duration, upstream: duration - 20 }
+                performance: { duration, upstream: upstreamMs }
             });
 
             // Store idempotency result for write operations
@@ -265,17 +314,20 @@ export class MethodHandler {
                 }), 24 * 60 * 60); // 24 hours
             }
 
-            const response = createJSONResponse(envelope, 200, {
-                'X-RateLimit-Remaining': rateLimitResult.remaining.toString(),
+            const successHeaders: Record<string, string> = {
                 ...(idempotencyKey && { 'X-Idempotency': 'MISS' })
-            });
+            };
+            if (typeof rateLimitResult.remaining === 'number') {
+                successHeaders['X-RateLimit-Remaining'] = rateLimitResult.remaining.toString();
+            }
+            const response = createJSONResponse(envelope, 200, successHeaders);
             return new Response(response.body, {
                 status: response.status,
                 headers: applySecurityHeaders(response.headers)
             });
 
         } catch (error: unknown) {
-            const duration = performance.now() - startTime;
+            const duration = now() - startTime;
             status = 502;
 
             logError('Method handler error', {
@@ -320,6 +372,30 @@ export class MethodHandler {
                 status: response.status,
                 headers: applySecurityHeaders(response.headers)
             });
+        }
+        finally {
+            const end = now();
+            const url = new URL(request.url);
+            // Prometheus http metrics (Phase 2.1)
+            try {
+                const pm = getProductionMetrics();
+                const reqSize = Number.parseInt(request.headers.get('content-length') || '0', 10);
+                pm.recordHttpRequest(httpMethod, '/api/erp/method', status, end - startTime, isNaN(reqSize) ? undefined : reqSize, undefined);
+            } catch { }
+            try {
+                void AuditService.logApiAccess({
+                    tenantId: context.tenantId,
+                    userId: context.userId,
+                    requestId: context.requestId,
+                    endpoint: url.pathname,
+                    method: httpMethod,
+                    statusCode: status,
+                    responseTimeMs: Math.round(end - startTime),
+                    ipAddress: context.clientIp,
+                    userAgent: context.userAgent,
+                    details: { method: methodName }
+                });
+            } catch { }
         }
     }
 

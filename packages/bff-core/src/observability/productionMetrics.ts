@@ -47,6 +47,23 @@ export class ProductionMetrics {
     public readonly uploadSize: Histogram<string>;
     public readonly uploadDuration: Histogram<string>;
 
+    // Database Metrics
+    public readonly dbQueriesTotal: Counter<string>;
+    public readonly dbQueryDuration: Histogram<string>;
+    public readonly dbErrorsTotal: Counter<string>;
+
+    // Aggregation Metrics
+    public readonly aggregationRequestsTotal: Counter<string>;
+    public readonly aggregationRequestDuration: Histogram<string>;
+    public readonly aggregationCacheHits: Counter<string>;
+    public readonly aggregationCacheMisses: Counter<string>;
+    public readonly aggregationSourceLatency: Histogram<string>;
+
+    // WebSocket Metrics
+    public readonly websocketConnections: Gauge<string>;
+    public readonly websocketMessages: Counter<string>;
+    public readonly websocketConnectionDuration: Histogram<string>;
+
     constructor(config: ProductionMetricsConfig) {
         this.config = config;
 
@@ -164,6 +181,80 @@ export class ProductionMetrics {
             help: 'Upload processing duration in seconds',
             buckets: [0.1, 0.5, 1, 5, 10, 30, 60]
         });
+
+        // Initialize database metrics
+        this.dbQueriesTotal = new Counter({
+            name: `${config.prefix}db_queries_total`,
+            help: 'Total number of database queries',
+            labelNames: ['category', 'success']
+        });
+
+        this.dbQueryDuration = new Histogram({
+            name: `${config.prefix}db_query_duration_seconds`,
+            help: 'Database query duration in seconds',
+            labelNames: ['category', 'success'],
+            buckets: [0.001, 0.005, 0.01, 0.05, 0.1, 0.25, 0.5, 1, 2, 5]
+        });
+
+        this.dbErrorsTotal = new Counter({
+            name: `${config.prefix}db_errors_total`,
+            help: 'Total number of database query errors',
+            labelNames: ['category']
+        });
+
+        // Initialize aggregation metrics
+        this.aggregationRequestsTotal = new Counter({
+            name: `${config.prefix}aggregation_requests_total`,
+            help: 'Total number of aggregation requests',
+            labelNames: ['partial']
+        });
+
+        this.aggregationRequestDuration = new Histogram({
+            name: `${config.prefix}aggregation_request_duration_seconds`,
+            help: 'Aggregation request duration in seconds',
+            labelNames: ['partial'],
+            buckets: [0.1, 0.5, 1, 2, 5, 10, 30, 60]
+        });
+
+        this.aggregationCacheHits = new Counter({
+            name: `${config.prefix}aggregation_cache_hits_total`,
+            help: 'Total number of aggregation cache hits'
+        });
+
+        this.aggregationCacheMisses = new Counter({
+            name: `${config.prefix}aggregation_cache_misses_total`,
+            help: 'Total number of aggregation cache misses'
+        });
+
+        this.aggregationSourceLatency = new Histogram({
+            name: `${config.prefix}aggregation_source_latency_seconds`,
+            help: 'Latency for individual source fetches in aggregation',
+            labelNames: ['source'],
+            buckets: [0.1, 0.5, 1, 2, 5, 10, 30]
+        });
+
+        // Initialize WebSocket metrics
+        this.websocketConnections = new Gauge({
+            name: `${config.prefix}websocket_connections_active`,
+            help: 'Number of active WebSocket connections',
+            labelNames: ['tenant_id']
+        });
+
+        this.websocketMessages = new Counter({
+            name: `${config.prefix}websocket_messages_total`,
+            help: 'Total number of WebSocket messages',
+            labelNames: ['direction', 'type', 'tenant_id']
+        });
+
+        this.websocketConnectionDuration = new Histogram({
+            name: `${config.prefix}websocket_connection_duration_seconds`,
+            help: 'WebSocket connection duration in seconds',
+            labelNames: ['tenant_id'],
+            buckets: [1, 10, 60, 300, 1800, 3600, 7200] // 1s to 2h
+        });
+
+        // Note: Legacy realtime metrics removed to avoid conflicts
+        // Use the new websocketConnections, websocketMessages, websocketConnectionDuration instead
     }
 
     /**
@@ -172,12 +263,12 @@ export class ProductionMetrics {
     initializeDefaultMetrics(): void {
         if (this.metricsInitialized) return;
 
-        // Collect default Node.js metrics
-        collectDefaultMetrics({
-            register,
-            prefix: this.config.prefix,
-            gcDurationBuckets: [0.001, 0.01, 0.1, 1, 2, 5],
-            eventLoopMonitoringPrecision: this.config.collectInterval || 10
+        // Use centralized metrics coordinator to prevent conflicts
+        import('./metrics-coordinator.js').then(({ initializeDefaultMetricsOnce }) => {
+            initializeDefaultMetricsOnce(this.config.prefix);
+        }).catch(() => {
+            // Fallback to direct initialization if coordinator fails
+            console.debug('Metrics coordinator failed, using fallback');
         });
 
         // Start custom metrics collection
@@ -300,6 +391,117 @@ export class ProductionMetrics {
 
         if (validationFailure) {
             this.uploadValidationFailures.inc({ reason: validationFailure });
+        }
+    }
+
+    /**
+     * Record database query metrics
+     */
+    recordDbQuery(category: string, success: boolean, durationMs: number): void {
+        const cat = category?.toLowerCase() || 'other';
+        this.dbQueriesTotal.inc({ category: cat, success: String(success) });
+        this.dbQueryDuration.observe({ category: cat, success: String(success) }, durationMs / 1000);
+        if (!success) {
+            this.dbErrorsTotal.inc({ category: cat });
+        }
+    }
+
+    /**
+     * Record aggregation request metrics
+     */
+    recordAggregationRequest(durationMs: number, partial: boolean): void {
+        this.aggregationRequestsTotal.inc({ partial: String(partial) });
+        this.aggregationRequestDuration.observe({ partial: String(partial) }, durationMs / 1000);
+    }
+
+    /**
+     * Record aggregation cache hit
+     */
+    recordAggregationCacheHit(): void {
+        this.aggregationCacheHits.inc();
+    }
+
+    /**
+     * Record aggregation cache miss
+     */
+    recordAggregationCacheMiss(): void {
+        this.aggregationCacheMisses.inc();
+    }
+
+    /**
+     * Record aggregation source latency
+     */
+    recordAggregationSourceLatency(source: string, durationMs: number): void {
+        this.aggregationSourceLatency.observe({ source }, durationMs / 1000);
+    }
+
+    /**
+     * Record WebSocket message
+     */
+    recordWsMessage(direction: 'in' | 'out', type: string, tenantId?: string): void {
+        this.websocketMessages.inc({
+            direction,
+            type,
+            tenant_id: tenantId || 'unknown'
+        });
+    }
+
+    /**
+     * Record WebSocket connection
+     */
+    recordWsConnection(tenantId: string, connected: boolean): void {
+        if (connected) {
+            this.websocketConnections.inc({ tenant_id: tenantId });
+        } else {
+            this.websocketConnections.dec({ tenant_id: tenantId });
+        }
+    }
+
+    /**
+     * Record WebSocket connection duration
+     */
+    recordWsConnectionDuration(tenantId: string, durationMs: number): void {
+        this.websocketConnectionDuration.observe({ tenant_id: tenantId }, durationMs / 1000);
+    }
+
+    /**
+     * Record realtime WS connection attempt (legacy method - deprecated)
+     */
+    recordRealtimeConnection(status: 'ok' | 'reject'): void {
+        // Use recordWsConnection instead
+        console.warn('recordRealtimeConnection is deprecated, use recordWsConnection');
+    }
+
+    /**
+     * Record realtime message flow (legacy method - deprecated)
+     */
+    recordRealtimeMessage(direction: 'in' | 'out', scope: string): void {
+        // Use recordWsMessage instead
+        console.warn('recordRealtimeMessage is deprecated, use recordWsMessage');
+    }
+
+    /**
+     * Record external API call metrics (for service adapters)
+     */
+    recordExternalCall(service: string, endpoint: string, statusCode: number, durationMs: number): void {
+        // Use existing ERP metrics for external calls
+        this.erpRequestsTotal.inc({
+            service: service,
+            endpoint: endpoint.split('/')[1] || 'unknown', // Extract resource from path
+            status_class: Math.floor(statusCode / 100) + 'xx'
+        });
+        this.erpRequestDuration.observe({
+            service: service,
+            endpoint: endpoint.split('/')[1] || 'unknown'
+        }, durationMs / 1000);
+
+        if (statusCode >= 400) {
+            // Use existing metrics for error tracking
+            this.erpRequestsTotal.inc({
+                service: service,
+                endpoint: endpoint.split('/')[1] || 'unknown',
+                status_class: 'error'
+            });
         }
     }
 

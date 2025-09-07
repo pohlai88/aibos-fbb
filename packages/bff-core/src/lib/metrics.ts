@@ -1,7 +1,10 @@
 import prom, { Counter, Histogram, Gauge, Registry } from 'prom-client';
+import { initializeDefaultMetricsOnce } from '../observability/metrics-coordinator.js';
 
 export const registry = new Registry();
-prom.collectDefaultMetrics({ register: registry, prefix: 'bff_' });
+
+// Use coordinator to prevent duplicate registrations
+initializeDefaultMetricsOnce('bff_');
 
 export const httpRequests = new Counter({
     name: 'http_server_requests_total',

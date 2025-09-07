@@ -14,6 +14,8 @@ import { makeLimiter, makeBreaker } from '../resilience/factory.js';
 import { validateFileUpload } from './uploadSecurity.js';
 import { applySecurityHeaders } from '../security/headers.js';
 import { now } from '../utils/monotonicTime.js';
+import { AuditService } from '../services/audit.service.js';
+import { getProductionMetrics } from '../observability/productionMetrics.js';
 
 export interface UploadRequestContext {
     requestId: string;
@@ -67,7 +69,7 @@ export class UploadHandler {
                     const result = await limiter.check(req);
                     return {
                         allowed: result.ok,
-                        remaining: 10, // Very low limit for uploads
+                        remaining: (result as any).remaining as number | undefined,
                         retryAfter: result.retryAfterMs ? Math.ceil(result.retryAfterMs / 1000) : undefined
                     };
                 }
@@ -99,7 +101,7 @@ export class UploadHandler {
 
     async handle(request: Request, context: UploadRequestContext): Promise<Response> {
         const { requestId, userId, clientIp } = context;
-        const startTime = performance.now();
+        const startTime = now();
         let status = 200;
         let filename = 'unknown';
 
@@ -119,14 +121,15 @@ export class UploadHandler {
         try {
             // Check content type
             const contentType = request.headers.get('content-type') || '';
-            if (!contentType.includes('multipart/form-data')) {
+            if (!contentType.includes('multipart/form-data') || !contentType.includes('boundary=')) {
                 status = 400;
                 const envelope = createErrorEnvelope(
                     requestId,
                     'BAD_REQUEST',
                     'Request must be multipart/form-data'
                 );
-                return createJSONResponse(envelope, 400);
+                const r = createJSONResponse(envelope, 400);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
             // Rate limiting
@@ -138,6 +141,20 @@ export class UploadHandler {
                     requestId,
                     remaining: rateLimitResult.remaining
                 });
+                // Security event: rate limited
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'rate_limited',
+                        severity: 'low',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { route: labels.route, retryAfter: rateLimitResult.retryAfter },
+                        success: false
+                    });
+                } catch { }
 
                 const envelope = createErrorEnvelope(
                     requestId,
@@ -147,10 +164,14 @@ export class UploadHandler {
                     rateLimitResult.retryAfter
                 );
 
-                return createJSONResponse(envelope, 429, {
-                    'Retry-After': rateLimitResult.retryAfter?.toString() || '60',
-                    'X-RateLimit-Remaining': rateLimitResult.remaining.toString()
-                });
+                const rlHeaders: Record<string, string> = {
+                    'Retry-After': (rateLimitResult.retryAfter ?? 60).toString(),
+                };
+                if (typeof rateLimitResult.remaining === 'number') {
+                    rlHeaders['X-RateLimit-Remaining'] = rateLimitResult.remaining.toString();
+                }
+                const r = createJSONResponse(envelope, 429, rlHeaders);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
             // Parse multipart form data
@@ -164,10 +185,34 @@ export class UploadHandler {
                     'BAD_REQUEST',
                     'No file provided in upload request'
                 );
-                return createJSONResponse(envelope, 400);
+                const r = createJSONResponse(envelope, 400);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
-            filename = file.name || 'unnamed';
+            // Sanitize filename (no paths / odd chars), keep it predictable
+            filename = (file.name || 'unnamed')
+                .replace(/[\/]/g, '_')
+                .replace(/[^\w.\- ]/g, '_')
+                .slice(0, 200);
+
+            // Preflight size check before buffering into memory
+            if (file.size > this.maxFileSize) {
+                status = 413;
+                metrics.bffMetrics.requestsTotal.inc({ ...labels, status: status.toString() });
+                logWarn('File too large (preflight)', {
+                    requestId,
+                    filename,
+                    size: file.size,
+                    maxSize: this.maxFileSize
+                });
+                const envelope = createErrorEnvelope(
+                    requestId,
+                    'PAYLOAD_TOO_LARGE',
+                    `File size exceeds maximum allowed size of ${Math.round(this.maxFileSize / 1024 / 1024)}MB`
+                );
+                const r = createJSONResponse(envelope, 413);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
+            }
 
             // Basic MIME type check
             if (!ALLOWED_MIME_TYPES.has(file.type)) {
@@ -178,13 +223,27 @@ export class UploadHandler {
                     filename,
                     mimeType: file.type
                 });
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'upload_disallowed_type',
+                        severity: 'medium',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { filename, mimeType: file.type },
+                        success: false
+                    });
+                } catch { }
 
                 const envelope = createErrorEnvelope(
                     requestId,
                     'BAD_REQUEST',
                     `File type '${file.type}' is not allowed`
                 );
-                return createJSONResponse(envelope, 415);
+                const r = createJSONResponse(envelope, 415);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
             // Enhanced validation with magic byte checking
@@ -204,36 +263,33 @@ export class UploadHandler {
                     mimeType: file.type,
                     fileSize: file.size
                 });
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'upload_magic_mismatch',
+                        severity: 'high',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { filename, mimeType: file.type, fileSize: file.size },
+                        success: false
+                    });
+                } catch { }
 
                 const envelope = createErrorEnvelope(
                     requestId,
                     'BAD_REQUEST',
                     `File content doesn't match declared MIME type '${file.type}'`
                 );
-                return createJSONResponse(envelope, 415);
+                const r = createJSONResponse(envelope, 415);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
             // Recreate file from validated bytes for upload
             const validatedFile = new File([fileBytes], filename, { type: file.type });
 
-            // Validate file size
-            if (file.size > this.maxFileSize) {
-                status = 413;
-                metrics.bffMetrics.requestsTotal.inc({ ...labels, status: status.toString() });
-                logWarn('File too large', {
-                    requestId,
-                    filename,
-                    size: file.size,
-                    maxSize: this.maxFileSize
-                });
-
-                const envelope = createErrorEnvelope(
-                    requestId,
-                    'PAYLOAD_TOO_LARGE',
-                    `File size exceeds maximum allowed size of ${Math.round(this.maxFileSize / 1024 / 1024)}MB`
-                );
-                return createJSONResponse(envelope, 413);
-            }
+            // (size already checked preflight)
 
             // Prepare upload data
             const uploadFormData = new FormData();
@@ -262,7 +318,7 @@ export class UploadHandler {
                 });
             });
 
-            const duration = performance.now() - startTime;
+            const duration = now() - startTime;
 
             logInfo('File upload completed successfully', {
                 requestId,
@@ -281,17 +337,20 @@ export class UploadHandler {
                 mime_type: file.type,
                 size: file.size
             }, {
-                performance: { duration, upstream: duration - 30 }
+                performance: { duration, upstream: duration }
             });
 
-            const responseHeaders = applySecurityHeaders(new Headers({
-                'X-RateLimit-Remaining': rateLimitResult.remaining.toString()
-            }));
+            const headers = new Headers();
+            if (typeof rateLimitResult.remaining === 'number') {
+                headers.set('X-RateLimit-Remaining', rateLimitResult.remaining.toString());
+            }
+            const responseHeaders = applySecurityHeaders(headers);
 
-            return createJSONResponse(envelope, 200, Object.fromEntries(responseHeaders.entries()));
+            const r = createJSONResponse(envelope, 200, Object.fromEntries(responseHeaders.entries()));
+            return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
 
         } catch (error) {
-            const duration = performance.now() - startTime;
+            const duration = now() - startTime;
             status = 502;
 
             logError('Upload handler error', {
@@ -311,7 +370,8 @@ export class UploadHandler {
                     error.message,
                     { erpError: error.erpError }
                 );
-                return createJSONResponse(envelope, error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 502);
+                const r = createJSONResponse(envelope, error.statusCode >= 400 && error.statusCode < 500 ? error.statusCode : 502);
+                return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
             }
 
             const envelope = createErrorEnvelope(
@@ -319,7 +379,32 @@ export class UploadHandler {
                 'INTERNAL_ERROR',
                 'Upload failed'
             );
-            return createJSONResponse(envelope, 500);
+            const r = createJSONResponse(envelope, 500);
+            return new Response(r.body, { status: r.status, headers: applySecurityHeaders(r.headers) });
+        }
+        finally {
+            const end = now();
+            // Prometheus http metrics
+            try {
+                const pm = getProductionMetrics();
+                const reqSize = Number.parseInt(request.headers.get('content-length') || '0', 10);
+                pm.recordHttpRequest('POST', '/api/erp/upload', status, end - startTime, isNaN(reqSize) ? undefined : reqSize, undefined);
+            } catch { }
+            // Audit trail
+            try {
+                void AuditService.logApiAccess({
+                    tenantId: context.tenantId,
+                    userId: context.userId,
+                    requestId: context.requestId,
+                    endpoint: '/api/erp/upload',
+                    method: 'POST',
+                    statusCode: status,
+                    responseTimeMs: Math.round(end - startTime),
+                    ipAddress: context.clientIp,
+                    userAgent: context.userAgent,
+                    details: { filename }
+                });
+            } catch { }
         }
     }
 }

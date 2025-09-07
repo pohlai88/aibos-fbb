@@ -39,10 +39,11 @@ export class MetricsCollector {
         this.config = config;
         this.registry = new client.Registry();
 
-        // Collect default Node.js metrics
-        client.collectDefaultMetrics({
-            register: this.registry,
-            prefix: 'nodejs_'
+        // Use centralized metrics coordinator to prevent conflicts
+        import('./metrics-coordinator.js').then(({ initializeDefaultMetricsOnce }) => {
+            initializeDefaultMetricsOnce('nodejs_');
+        }).catch(() => {
+            console.debug('Metrics coordinator failed in AdvancedMetrics');
         });
 
         this.setupMetrics();

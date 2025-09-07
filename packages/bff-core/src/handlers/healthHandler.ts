@@ -11,6 +11,7 @@ import { logInfo, logWarn, logError } from '../observability/logger.js';
 import { makeStores } from '../resilience/factory.js';
 import { applySecurityHeaders } from '../security/headers.js';
 import { now } from '../utils/monotonicTime.js';
+import { DatabaseService } from '../services/database.service.js';
 
 export interface HealthCheck {
     name: string;
@@ -58,6 +59,21 @@ export class HealthHandler {
 
                 return {
                     ok: result === 'ping' && duration < 100,
+                    response_time_ms: duration
+                };
+            } catch (error: any) {
+                return { ok: false, error: error.message };
+            }
+        });
+
+        // Database health check (PostgreSQL / Supabase)
+        this.registry.register('db', async () => {
+            try {
+                const start = now();
+                await DatabaseService.query('select 1');
+                const duration = now() - start;
+                return {
+                    ok: duration < 1000,
                     response_time_ms: duration
                 };
             } catch (error: any) {

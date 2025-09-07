@@ -23,6 +23,8 @@ import { applySecurityHeaders } from '../security/headers.js';
 import { sanitizeUnicode } from '../security/unicode.js';
 import { createHash } from 'node:crypto';
 import { now } from '../utils/monotonicTime.js';
+import { AuditService } from '../services/audit.service.js';
+import { getProductionMetrics } from '../observability/productionMetrics.js';
 
 export interface ResourceRequestContext {
     requestId: string;
@@ -117,6 +119,20 @@ export class ResourceHandler {
                     requestId,
                     resource: resourceRequest.resource
                 });
+                // Security event: forbidden resource access
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'forbidden',
+                        severity: 'medium',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { resource: resourceRequest.resource },
+                        success: false
+                    });
+                } catch { }
                 const envelope = createErrorEnvelope(
                     requestId,
                     'FORBIDDEN',
@@ -139,6 +155,20 @@ export class ResourceHandler {
                     remaining: rateLimitResult.remaining,
                     retryAfter: rateLimitResult.retryAfter
                 });
+                // Security event: rate limited
+                try {
+                    void AuditService.logSecurityEvent({
+                        tenantId: context.tenantId,
+                        userId,
+                        requestId,
+                        event: 'rate_limited',
+                        severity: 'low',
+                        ipAddress: clientIp,
+                        userAgent: context.userAgent,
+                        details: { route: labels.route, retryAfter: rateLimitResult.retryAfter },
+                        success: false
+                    });
+                } catch { }
                 const envelope = createErrorEnvelope(
                     requestId,
                     'RATE_LIMITED',
@@ -306,6 +336,30 @@ export class ResourceHandler {
         } finally {
             const duration = performance.now() - startTime;
             metrics.bffMetrics.requestDuration.observe(duration / 1000, labels);
+
+            // Prometheus http metrics (Phase 2.1)
+            try {
+                const pm = getProductionMetrics();
+                const reqSize = Number.parseInt(request.headers.get('content-length') || '0', 10);
+                pm.recordHttpRequest('GET', '/api/erp/resource/:doctype', status, duration, isNaN(reqSize) ? undefined : reqSize, undefined);
+            } catch { }
+
+            // Fire-and-forget audit log (fail-safe inside service)
+            try {
+                const url = new URL(request.url);
+                void AuditService.logApiAccess({
+                    tenantId: context.tenantId,
+                    userId,
+                    requestId,
+                    endpoint: url.pathname,
+                    method: 'GET',
+                    statusCode: status,
+                    responseTimeMs: Math.round(duration),
+                    ipAddress: clientIp,
+                    userAgent: context.userAgent,
+                    details: { route: labels.route }
+                });
+            } catch { }
         }
     }
 
@@ -404,22 +458,7 @@ export class ResourceHandler {
     }
 
     private serializeDeterministic(obj: Record<string, unknown>): string {
-        const sortedKeys = Object.keys(obj).sort();
-        const sortedObj: Record<string, unknown> = {};
-
-        for (const key of sortedKeys) {
-            const value = obj[key];
-            if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-                // Recursively process nested objects
-                sortedObj[key] = this.sortObjectRecursively(value as Record<string, unknown>);
-            } else if (Array.isArray(value)) {
-                // Sort arrays for consistent ordering
-                sortedObj[key] = value.slice().sort();
-            } else {
-                sortedObj[key] = value;
-            }
-        }
-
+        const sortedObj = this.sortObjectRecursively(obj);
         return JSON.stringify(sortedObj);
     }
 
@@ -432,7 +471,15 @@ export class ResourceHandler {
             if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
                 sortedObj[key] = this.sortObjectRecursively(value as Record<string, unknown>);
             } else if (Array.isArray(value)) {
-                sortedObj[key] = value.slice().sort();
+                const cloned = value.slice();
+                const allObjects = cloned.every(v => typeof v === 'object' && v !== null);
+                if (allObjects) {
+                    sortedObj[key] = (cloned as unknown[])
+                        .map(v => JSON.stringify(this.sortObjectRecursively(v as Record<string, unknown>)))
+                        .sort();
+                } else {
+                    sortedObj[key] = cloned.map(v => typeof v === 'string' ? v : JSON.stringify(v)).sort();
+                }
             } else {
                 sortedObj[key] = value;
             }

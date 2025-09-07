@@ -9,10 +9,15 @@ import {
     MethodHandler,
     UploadHandler,
     HealthHandler,
+    DataAggregationService,
+    AuditService,
+    makeLimiter,
     createOpenAPIHandler,
     createKVStore,
     extractRequestId
 } from '@aibos/bff-core';
+import { getProductionMetrics } from '@aibos/bff-core';
+import { register } from 'prom-client';
 import type { BFFConfig } from '@aibos/bff-types';
 
 export interface ServerContext {
@@ -29,11 +34,15 @@ export class BFFStandaloneServer {
     private methodHandler?: MethodHandler;
     private uploadHandler?: UploadHandler;
     private healthHandler?: HealthHandler;
+    private auditQueryHandler?: any;
+    private aggregationService?: DataAggregationService;
+    private aggregationLimiter?: any;
     private initPromise?: Promise<void>;
 
     constructor(config: BFFConfig) {
         this.config = config;
         this.app = new Hono();
+        this.aggregationLimiter = makeLimiter();
 
         // Initialize handlers asynchronously
         this.initPromise = this.initializeHandlers();
@@ -50,6 +59,13 @@ export class BFFStandaloneServer {
         this.methodHandler = new MethodHandler(this.config, kv);
         this.uploadHandler = new UploadHandler(this.config, kv);
         this.healthHandler = new HealthHandler(this.config, kv);
+        try {
+            const core: any = await import('@aibos/bff-core');
+            this.auditQueryHandler = new core.AuditQueryHandler();
+        } catch {
+            this.auditQueryHandler = undefined;
+        }
+        this.aggregationService = new DataAggregationService();
     }
 
     private setupMiddleware(): void {
@@ -105,7 +121,7 @@ export class BFFStandaloneServer {
 
     private setupRoutes(): void {
         // Resource routes
-        this.app.get('/erp/resource/:doctype', async (c) => {
+        this.app.get('/api/erp/resource/:doctype', async (c) => {
             await this.initPromise;
 
             if (!this.resourceHandler) {
@@ -132,7 +148,7 @@ export class BFFStandaloneServer {
         });
 
         // Method routes
-        this.app.post('/erp/method', async (c) => {
+        this.app.post('/api/erp/method', async (c) => {
             await this.initPromise;
 
             if (!this.methodHandler) {
@@ -159,7 +175,7 @@ export class BFFStandaloneServer {
         });
 
         // Upload route
-        this.app.post('/erp/upload', async (c) => {
+        this.app.post('/api/erp/upload', async (c) => {
             await this.initPromise;
 
             if (!this.uploadHandler) {
@@ -183,7 +199,7 @@ export class BFFStandaloneServer {
         });
 
         // Health routes
-        this.app.get('/health', async (c) => {
+        this.app.get('/api/health', async (c) => {
             await this.initPromise;
 
             if (!this.healthHandler) {
@@ -201,25 +217,217 @@ export class BFFStandaloneServer {
             return this.convertHonoResponse(c, response);
         });
 
+        // Data Aggregation - GET
+        this.app.get('/api/data/aggregated', async (c) => {
+            await this.initPromise;
+
+            // Rate limit
+            try {
+                const rl = await this.aggregationLimiter.check(c.req.raw);
+                if (!rl.ok) {
+                    const retryAfter = rl.retryAfterMs ? Math.ceil(rl.retryAfterMs / 1000) : undefined;
+                    const headers: Record<string, string> = {};
+                    if (retryAfter) headers['Retry-After'] = String(retryAfter);
+                    return c.json({
+                        success: false,
+                        error: { code: 'RATE_LIMITED', message: 'Too many requests', retryAfter }
+                    }, 429, headers);
+                }
+            } catch { }
+
+            if (!this.aggregationService) {
+                throw new Error('Aggregation service not initialized');
+            }
+
+            const url = new URL(c.req.url);
+            const searchParams = url.searchParams;
+
+            const sources = (searchParams.get('sources') ?? '').split(',').filter(Boolean);
+            const resources = (searchParams.get('resources') ?? '').split(',').filter(Boolean);
+            const fields = (searchParams.get('fields') ?? '').split(',').filter(Boolean);
+            const rules = (searchParams.get('rules') ?? '').split(',').filter(Boolean);
+            const format = (searchParams.get('format') as any) || 'table';
+            const ttlSeconds = Number.parseInt(searchParams.get('ttl') ?? '60', 10);
+            const forceRefresh = searchParams.get('force_refresh') === 'true';
+
+            if (sources.length === 0) {
+                return c.json({ success: false, error: { code: 'MISSING_SOURCES', message: 'At least one source must be specified' } }, 400);
+            }
+            if (resources.length === 0) {
+                return c.json({ success: false, error: { code: 'MISSING_RESOURCES', message: 'At least one resource must be specified' } }, 400);
+            }
+
+            const validFormats = ['table', 'nested', 'flat', 'groupBySource'];
+            if (!validFormats.includes(format)) {
+                return c.json({ success: false, error: { code: 'INVALID_FORMAT', message: `Invalid format. Must be one of: ${validFormats.join(', ')}` } }, 400);
+            }
+
+            const filters: Record<string, unknown> = {};
+            for (const [key, value] of searchParams.entries()) {
+                if (key.startsWith('f.')) filters[key.substring(2)] = value;
+            }
+
+            const options: any = {
+                sources,
+                resources,
+                format,
+                ttlSeconds: Math.max(1, Math.min(3600, ttlSeconds))
+            };
+            if (Object.keys(filters).length) options.filters = filters;
+            if (fields.length) options.fields = fields;
+            if (rules.length) options.rules = rules;
+
+            const start = Date.now();
+            try {
+                const result = forceRefresh
+                    ? await this.aggregationService.refreshData(options)
+                    : await this.aggregationService.aggregate(options);
+
+                const processingTime = Date.now() - start;
+                await AuditService.logEvent({
+                    action: 'api.data_aggregation',
+                    resource: 'aggregation_api',
+                    details: {
+                        sources,
+                        resources,
+                        totalRecords: Array.isArray(result.data) ? result.data.length : 1,
+                        partial: result.meta.partial,
+                        cacheHit: result.meta.cache.hit,
+                        processingTime,
+                        method: 'GET',
+                        forceRefresh
+                    },
+                    success: true
+                });
+
+                return c.json({ success: true, data: result.data, meta: { ...result.meta, requestTime: processingTime, timestamp: new Date().toISOString() } });
+            } catch (error: any) {
+                const processingTime = Date.now() - start;
+                const errorMessage = error?.message || 'Unknown error';
+                try {
+                    await AuditService.logEvent({
+                        action: 'api.data_aggregation',
+                        resource: 'aggregation_api',
+                        details: { error: errorMessage, processingTime, method: 'GET' },
+                        success: false,
+                        errorMessage
+                    });
+                } catch { }
+                let statusCode = 500;
+                let errorCode = 'AGGREGATION_ERROR';
+                if (/not configured|not available/.test(errorMessage)) { statusCode = 400; errorCode = 'INVALID_SOURCE'; }
+                else if (/not enabled/.test(errorMessage)) { statusCode = 403; errorCode = 'SOURCE_DISABLED'; }
+                else if (/timeout/i.test(errorMessage)) { statusCode = 504; errorCode = 'TIMEOUT'; }
+                return c.json({ success: false, error: { message: 'Data aggregation failed', code: errorCode, details: { error: errorMessage, processingTime, timestamp: new Date().toISOString() } } }, statusCode as any);
+            }
+        });
+
+        // Data Aggregation - POST
+        this.app.post('/api/data/aggregated', async (c) => {
+            await this.initPromise;
+
+            // Rate limit
+            try {
+                const rl = await this.aggregationLimiter.check(c.req.raw);
+                if (!rl.ok) {
+                    const retryAfter = rl.retryAfterMs ? Math.ceil(rl.retryAfterMs / 1000) : undefined;
+                    const headers: Record<string, string> = {};
+                    if (retryAfter) headers['Retry-After'] = String(retryAfter);
+                    return c.json({
+                        success: false,
+                        error: { code: 'RATE_LIMITED', message: 'Too many requests', retryAfter }
+                    }, 429, headers);
+                }
+            } catch { }
+
+            if (!this.aggregationService) {
+                throw new Error('Aggregation service not initialized');
+            }
+
+            const body = await c.req.json().catch(() => ({}));
+            if (!body.sources || !Array.isArray(body.sources) || body.sources.length === 0) {
+                return c.json({ success: false, error: { code: 'MISSING_SOURCES', message: 'Sources array is required' } }, 400);
+            }
+            if (!body.resources || !Array.isArray(body.resources) || body.resources.length === 0) {
+                return c.json({ success: false, error: { code: 'MISSING_RESOURCES', message: 'Resources array is required' } }, 400);
+            }
+
+            const options: any = {
+                sources: body.sources,
+                resources: body.resources,
+                filters: body.filters,
+                fields: body.fields,
+                rules: body.rules,
+                format: body.format || 'table',
+                ttlSeconds: body.ttlSeconds ? Math.max(1, Math.min(3600, body.ttlSeconds)) : 60
+            };
+
+            const start = Date.now();
+            try {
+                const result = body.forceRefresh
+                    ? await this.aggregationService.refreshData(options)
+                    : await this.aggregationService.aggregate(options);
+
+                const processingTime = Date.now() - start;
+                await AuditService.logEvent({
+                    action: 'api.data_aggregation_post',
+                    resource: 'aggregation_api',
+                    details: { sources: options.sources, resources: options.resources, totalRecords: Array.isArray(result.data) ? result.data.length : 1, partial: result.meta.partial, cacheHit: result.meta.cache.hit, processingTime, method: 'POST' },
+                    success: true
+                });
+                return c.json({ success: true, data: result.data, meta: { ...result.meta, requestTime: processingTime, timestamp: new Date().toISOString() } });
+            } catch (error: any) {
+                const processingTime = Date.now() - start;
+                const errorMessage = error?.message || 'Unknown error';
+                try {
+                    await AuditService.logEvent({ action: 'api.data_aggregation_post', resource: 'aggregation_api', details: { error: errorMessage, processingTime, method: 'POST' }, success: false, errorMessage });
+                } catch { }
+                return c.json({ success: false, error: { message: 'Data aggregation failed', code: 'AGGREGATION_ERROR', details: { error: errorMessage, processingTime, timestamp: new Date().toISOString() } } }, 500);
+            }
+        });
+
+        // Internal audit query (admin/internal only via header)
+        this.app.get('/api/internal/audit', async (c) => {
+            await this.initPromise;
+
+            if (!this.auditQueryHandler) {
+                throw new Error('Audit query handler not initialized');
+            }
+
+            const ctx = (c as any).requestContext;
+            const response = await this.auditQueryHandler.handle(c.req.raw, {
+                requestId: ctx.rid,
+                userId: ctx.userId,
+                tenantId: ctx.tenantId
+            });
+
+            return this.convertHonoResponse(c, response);
+        });
+
         // OpenAPI route
-        this.app.get('/openapi', async (c) => {
+        this.app.get('/api/openapi', async (c) => {
             const ctx = (c as any).requestContext;
             const response = await createOpenAPIHandler(ctx.rid);
             return this.convertHonoResponse(c, response);
         });
 
-        // Metrics route (if enabled)
+        // Metrics route (if enabled) - standardized to /api/metrics using prom-client
         if (this.config.observability.metrics.enabled) {
-            this.app.get(this.config.observability.metrics.path, async (c) => {
-                const { getMetricsRegistry } = await import('@aibos/bff-core');
-                const registry = getMetricsRegistry();
-                const prometheusFormat = registry.getPrometheusFormat();
-
-                return c.text(prometheusFormat, 200, {
+            this.app.get('/api/metrics', async (c) => {
+                // Ensure production metrics are initialized
+                getProductionMetrics();
+                const body = await register.metrics();
+                return c.text(body, 200, {
                     'content-type': 'text/plain; version=0.0.4; charset=utf-8',
                     'cache-control': 'no-cache, no-store, must-revalidate'
                 });
             });
+
+            // Backward-compatibility: redirect old/custom path to /api/metrics
+            const customPath = this.config.observability.metrics.path;
+            if (customPath && customPath !== '/api/metrics') {
+                this.app.get(customPath, (c) => c.redirect('/api/metrics', 308));
+            }
         }
 
         // Root route
@@ -229,12 +437,12 @@ export class BFFStandaloneServer {
                 version: '1.0.0',
                 status: 'running',
                 endpoints: {
-                    health: '/health',
-                    openapi: '/openapi',
-                    resources: '/erp/resource/{doctype}',
-                    methods: '/erp/method',
-                    upload: '/erp/upload',
-                    metrics: this.config.observability.metrics.path
+                    health: '/api/health',
+                    openapi: '/api/openapi',
+                    resources: '/api/erp/resource/{doctype}',
+                    methods: '/api/erp/method',
+                    upload: '/api/erp/upload',
+                    metrics: '/api/metrics'
                 }
             });
         });
@@ -309,6 +517,39 @@ export class BFFStandaloneServer {
         ]);
 
         console.log(`✅ Graceful shutdown handlers registered`);
+
+        // Initialize WebSocket server (Phase 3)
+        if ((process.env['WEBSOCKET_ENABLED'] || 'true') !== 'false') {
+            const { WebSocketServer } = await import('ws');
+            const wss = new WebSocketServer({ server } as any);
+            const core: any = await import('@aibos/bff-core');
+            const wsService = new core.WebSocketService(wss, {
+                authenticate: core.defaultWebSocketAuthenticator,
+                maxConnections: Number.parseInt(process.env['WEBSOCKET_MAX_CONNECTIONS'] || '1000', 10),
+                heartbeatIntervalMs: Number.parseInt(process.env['WEBSOCKET_HEARTBEAT_INTERVAL'] || '30000', 10)
+            });
+            console.log('📡 WebSocket server initialized at /ws (shared upgrade)');
+            (this as any).wsService = wsService;
+            try { core.registerGlobalWebSocketService(wsService); } catch { }
+        }
+
+        // Schedule simple audit retention once server is up (optional)
+        try {
+            const maxDays = parseInt(process.env['AUDIT_RETENTION_DAYS'] || '30', 10);
+            const run = async () => {
+                try {
+                    const deleted = await (await import('@aibos/bff-core')).AuditService.enforceRetention(maxDays);
+                    console.log(`🧹 Audit retention deleted ${deleted} rows (> ${maxDays} days)`);
+                } catch (e: any) {
+                    console.warn('Audit retention failed:', e?.message || e);
+                }
+            };
+
+            setTimeout(run, 15000);
+            const dayMs = 24 * 60 * 60 * 1000;
+            const jitter = Math.floor(Math.random() * 60) * 60 * 1000;
+            setInterval(run, dayMs + jitter);
+        } catch { }
     }
 }
 
